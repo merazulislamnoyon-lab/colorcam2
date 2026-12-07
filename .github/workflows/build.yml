@@ -1,0 +1,533 @@
+name: Build APK
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Create project files
+        run: |
+          mkdir -p app app/src/main app/src/main/java/com/example/colorcam app/src/main/res/layout
+          cat > settings.gradle.kts <<'EOF_FILE'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = "ColorCam"
+          include(":app")
+          EOF_FILE
+          cat > build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application") version "8.5.2" apply false
+              id("org.jetbrains.kotlin.android") version "1.9.24" apply false
+          }
+          EOF_FILE
+          cat > gradle.properties <<'EOF_FILE'
+          org.gradle.jvmargs=-Xmx3g
+          android.useAndroidX=true
+          kotlin.code.style=official
+          EOF_FILE
+          cat > app/build.gradle.kts <<'EOF_FILE'
+          plugins {
+              id("com.android.application")
+              id("org.jetbrains.kotlin.android")
+          }
+
+          android {
+              namespace = "com.example.colorcam"
+              compileSdk = 34
+
+              defaultConfig {
+                  applicationId = "com.example.colorcam"
+                  minSdk = 29
+                  targetSdk = 34
+                  versionCode = 1
+                  versionName = "1.0"
+              }
+
+              compileOptions {
+                  sourceCompatibility = JavaVersion.VERSION_17
+                  targetCompatibility = JavaVersion.VERSION_17
+              }
+              kotlinOptions {
+                  jvmTarget = "17"
+              }
+          }
+
+          dependencies {
+              implementation("androidx.core:core-ktx:1.13.1")
+              implementation("androidx.appcompat:appcompat:1.7.0")
+              implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
+              implementation("androidx.exifinterface:exifinterface:1.3.7")
+              implementation("androidx.camera:camera-core:1.3.4")
+              implementation("androidx.camera:camera-camera2:1.3.4")
+              implementation("androidx.camera:camera-lifecycle:1.3.4")
+              implementation("androidx.camera:camera-view:1.3.4")
+              implementation("com.microsoft.onnxruntime:onnxruntime-android:1.19.2")
+          }
+          EOF_FILE
+          cat > app/src/main/AndroidManifest.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+              <uses-permission android:name="android.permission.CAMERA" />
+              <!-- INTERNET sudhu prothom bar model download korar jonno -->
+              <uses-permission android:name="android.permission.INTERNET" />
+              <uses-feature android:name="android.hardware.camera" />
+
+              <application
+                  android:label="ColorCam"
+                  android:largeHeap="true"
+                  android:theme="@style/Theme.AppCompat.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF_FILE
+          cat > app/src/main/res/layout/activity_main.xml <<'EOF_FILE'
+          <?xml version="1.0" encoding="utf-8"?>
+          <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+              android:layout_width="match_parent"
+              android:layout_height="match_parent"
+              android:background="#000000">
+
+              <androidx.camera.view.PreviewView
+                  android:id="@+id/previewView"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent" />
+
+              <ImageView
+                  android:id="@+id/resultView"
+                  android:layout_width="match_parent"
+                  android:layout_height="match_parent"
+                  android:scaleType="fitCenter"
+                  android:visibility="gone" />
+
+              <ProgressBar
+                  android:id="@+id/progress"
+                  android:layout_width="wrap_content"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="center"
+                  android:visibility="gone" />
+
+              <LinearLayout
+                  android:layout_width="match_parent"
+                  android:layout_height="wrap_content"
+                  android:layout_gravity="bottom"
+                  android:gravity="center_horizontal"
+                  android:orientation="vertical"
+                  android:padding="24dp">
+
+                  <TextView
+                      android:id="@+id/status"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:layout_marginBottom="12dp"
+                      android:textColor="#FFFFFF" />
+
+                  <Button
+                      android:id="@+id/captureBtn"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:text="Chhobi tolo" />
+
+                  <Button
+                      android:id="@+id/backBtn"
+                      android:layout_width="wrap_content"
+                      android:layout_height="wrap_content"
+                      android:text="Abar tolo"
+                      android:visibility="gone" />
+              </LinearLayout>
+          </FrameLayout>
+          EOF_FILE
+          cat > app/src/main/java/com/example/colorcam/MainActivity.kt <<'EOF_FILE'
+          package com.example.colorcam
+
+          import android.Manifest
+          import android.content.ContentValues
+          import android.content.pm.PackageManager
+          import android.graphics.Bitmap
+          import android.graphics.BitmapFactory
+          import android.graphics.Matrix
+          import android.os.Bundle
+          import android.provider.MediaStore
+          import android.view.View
+          import android.widget.Button
+          import android.widget.ImageView
+          import android.widget.ProgressBar
+          import android.widget.TextView
+          import androidx.activity.result.contract.ActivityResultContracts
+          import androidx.appcompat.app.AppCompatActivity
+          import androidx.camera.core.CameraSelector
+          import androidx.camera.core.ImageCapture
+          import androidx.camera.core.ImageCaptureException
+          import androidx.camera.core.Preview
+          import androidx.camera.lifecycle.ProcessCameraProvider
+          import androidx.camera.view.PreviewView
+          import androidx.core.content.ContextCompat
+          import androidx.exifinterface.media.ExifInterface
+          import androidx.lifecycle.lifecycleScope
+          import ai.onnxruntime.OnnxTensor
+          import ai.onnxruntime.OrtEnvironment
+          import ai.onnxruntime.OrtSession
+          import kotlinx.coroutines.Dispatchers
+          import kotlinx.coroutines.launch
+          import kotlinx.coroutines.withContext
+          import java.io.File
+          import java.net.HttpURLConnection
+          import java.net.URL
+          import java.nio.FloatBuffer
+
+          // Model ta prothom bar chalate ekbar download hobe (~108 MB). Tarpor shob offline.
+          private const val MODEL_URL =
+              "https://huggingface.co/RonngZ/free-tool-models/resolve/main/image-colorizer/ddcolor-tiny-256-fp16.onnx"
+          private const val SIZE = 256
+
+          class MainActivity : AppCompatActivity() {
+
+              private lateinit var previewView: PreviewView
+              private lateinit var resultView: ImageView
+              private lateinit var captureBtn: Button
+              private lateinit var backBtn: Button
+              private lateinit var status: TextView
+              private lateinit var progress: ProgressBar
+              private var imageCapture: ImageCapture? = null
+
+              private var env: OrtEnvironment? = null
+              private var session: OrtSession? = null
+              private val modelFile get() = File(filesDir, "ddcolor.onnx")
+
+              private val permissionLauncher =
+                  registerForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+                      if (ok) startCamera() else status.text = "Camera permission lagbe"
+                  }
+
+              override fun onCreate(savedInstanceState: Bundle?) {
+                  super.onCreate(savedInstanceState)
+                  setContentView(R.layout.activity_main)
+                  previewView = findViewById(R.id.previewView)
+                  resultView = findViewById(R.id.resultView)
+                  captureBtn = findViewById(R.id.captureBtn)
+                  backBtn = findViewById(R.id.backBtn)
+                  status = findViewById(R.id.status)
+                  progress = findViewById(R.id.progress)
+
+                  captureBtn.setOnClickListener { takePhoto() }
+                  backBtn.setOnClickListener { showCamera() }
+
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+                      == PackageManager.PERMISSION_GRANTED
+                  ) startCamera() else permissionLauncher.launch(Manifest.permission.CAMERA)
+              }
+
+              private fun startCamera() {
+                  val future = ProcessCameraProvider.getInstance(this)
+                  future.addListener({
+                      val provider = future.get()
+                      val preview = Preview.Builder().build().also {
+                          it.setSurfaceProvider(previewView.surfaceProvider)
+                      }
+                      imageCapture = ImageCapture.Builder().build()
+                      provider.unbindAll()
+                      provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, imageCapture)
+                  }, ContextCompat.getMainExecutor(this))
+              }
+
+              private fun takePhoto() {
+                  val capture = imageCapture ?: return
+                  val file = File(cacheDir, "shot.jpg")
+                  captureBtn.isEnabled = false
+                  status.text = "Chhobi tolchi..."
+                  capture.takePicture(
+                      ImageCapture.OutputFileOptions.Builder(file).build(),
+                      ContextCompat.getMainExecutor(this),
+                      object : ImageCapture.OnImageSavedCallback {
+                          override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+                              processPhoto(file)
+                          }
+
+                          override fun onError(e: ImageCaptureException) {
+                              captureBtn.isEnabled = true
+                              status.text = "Error: ${e.message}"
+                          }
+                      }
+                  )
+              }
+
+              private fun processPhoto(file: File) {
+                  progress.visibility = View.VISIBLE
+                  lifecycleScope.launch {
+                      try {
+                          val result = withContext(Dispatchers.IO) {
+                              ensureModel()
+                              runOnUiThread { status.text = "Colour korchi... (kichu second lagbe)" }
+                              colorize(loadBitmap(file))
+                          }
+                          withContext(Dispatchers.IO) { saveToGallery(result) }
+                          resultView.setImageBitmap(result)
+                          resultView.visibility = View.VISIBLE
+                          previewView.visibility = View.GONE
+                          captureBtn.visibility = View.GONE
+                          backBtn.visibility = View.VISIBLE
+                          status.text = "Hoye geche! Gallery te save hoyeche."
+                      } catch (e: Throwable) {
+                          status.text = "Error: ${e.message}"
+                      } finally {
+                          progress.visibility = View.GONE
+                          captureBtn.isEnabled = true
+                      }
+                  }
+              }
+
+              private fun showCamera() {
+                  resultView.visibility = View.GONE
+                  previewView.visibility = View.VISIBLE
+                  captureBtn.visibility = View.VISIBLE
+                  backBtn.visibility = View.GONE
+                  status.text = ""
+              }
+
+              // ---------- Model download (shudhu prothom bar) ----------
+
+              private fun ensureModel() {
+                  if (modelFile.exists() && modelFile.length() > 50_000_000L) return
+                  val tmp = File(filesDir, "ddcolor.tmp")
+                  val conn = URL(MODEL_URL).openConnection() as HttpURLConnection
+                  conn.connectTimeout = 30_000
+                  conn.readTimeout = 60_000
+                  val total = conn.contentLengthLong
+                  var done = 0L
+                  var lastPct = -1
+                  conn.inputStream.use { input ->
+                      tmp.outputStream().use { out ->
+                          val buf = ByteArray(64 * 1024)
+                          while (true) {
+                              val n = input.read(buf)
+                              if (n < 0) break
+                              out.write(buf, 0, n)
+                              done += n
+                              if (total > 0) {
+                                  val pct = (done * 100 / total).toInt()
+                                  if (pct != lastPct) {
+                                      lastPct = pct
+                                      runOnUiThread { status.text = "Prothom bar model namche: $pct% (shudhu ekbar)" }
+                                  }
+                              }
+                          }
+                      }
+                  }
+                  if (!tmp.renameTo(modelFile)) error("Model save hoyni")
+              }
+
+              private fun getSession(): OrtSession {
+                  session?.let { return it }
+                  val e = OrtEnvironment.getEnvironment()
+                  val s = e.createSession(modelFile.path, OrtSession.SessionOptions())
+                  env = e
+                  session = s
+                  return s
+              }
+
+              // ---------- Chhobi load ----------
+
+              private fun loadBitmap(file: File): Bitmap {
+                  val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                  BitmapFactory.decodeFile(file.path, opts)
+                  var sample = 1
+                  while (maxOf(opts.outWidth, opts.outHeight) / sample > 2048) sample *= 2
+                  var bmp = BitmapFactory.decodeFile(
+                      file.path, BitmapFactory.Options().apply { inSampleSize = sample }
+                  )
+                  val degrees = when (ExifInterface(file.path).getAttributeInt(
+                      ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL
+                  )) {
+                      ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                      ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                      ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                      else -> 0f
+                  }
+                  if (degrees != 0f) {
+                      bmp = Bitmap.createBitmap(
+                          bmp, 0, 0, bmp.width, bmp.height, Matrix().apply { postRotate(degrees) }, true
+                      )
+                  }
+                  val scale = 1024f / maxOf(bmp.width, bmp.height)
+                  if (scale < 1f) {
+                      bmp = Bitmap.createScaledBitmap(
+                          bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true
+                      )
+                  }
+                  return bmp
+              }
+
+              // ---------- Colourize (offline, phone e-i) ----------
+
+              @Suppress("UNCHECKED_CAST")
+              private fun colorize(bmp: Bitmap): Bitmap {
+                  val w = bmp.width
+                  val h = bmp.height
+                  val px = IntArray(w * h)
+                  bmp.getPixels(px, 0, w, 0, 0, w, h)
+
+                  // 1) Model er input: 256x256, shudhu brightness (L), gray RGB hishebe, 0..1
+                  val small = Bitmap.createScaledBitmap(bmp, SIZE, SIZE, true)
+                  val sp = IntArray(SIZE * SIZE)
+                  small.getPixels(sp, 0, SIZE, 0, 0, SIZE, SIZE)
+                  val plane = SIZE * SIZE
+                  val input = FloatArray(3 * plane)
+                  for (i in 0 until plane) {
+                      val g = grayFromL(lOf(sp[i]))
+                      input[i] = g
+                      input[plane + i] = g
+                      input[2 * plane + i] = g
+                  }
+
+                  // 2) Model chalano: output = a, b colour channel (256x256)
+                  val s = getSession()
+                  val e = env!!
+                  val inputName = s.inputNames.iterator().next()
+                  val ab: Array<FloatArray> = OnnxTensor.createTensor(
+                      e, FloatBuffer.wrap(input), longArrayOf(1, 3, SIZE.toLong(), SIZE.toLong())
+                  ).use { tensor ->
+                      s.run(mapOf(inputName to tensor)).use { res ->
+                          val out = res.get(0).value as Array<Array<Array<FloatArray>>>
+                          arrayOf(
+                              FloatArray(plane) { out[0][0][it / SIZE][it % SIZE] },
+                              FloatArray(plane) { out[0][1][it / SIZE][it % SIZE] }
+                          )
+                      }
+                  }
+
+                  // 3) Asol chhobi r brightness er sathe colour mishano (bilinear upscale)
+                  val outPx = IntArray(w * h)
+                  val sx = if (w > 1) (SIZE - 1).toFloat() / (w - 1) else 0f
+                  val sy = if (h > 1) (SIZE - 1).toFloat() / (h - 1) else 0f
+                  for (y in 0 until h) {
+                      val fy = y * sy
+                      val y0 = fy.toInt().coerceAtMost(SIZE - 2)
+                      val ty = fy - y0
+                      for (x in 0 until w) {
+                          val fx = x * sx
+                          val x0 = fx.toInt().coerceAtMost(SIZE - 2)
+                          val tx = fx - x0
+                          val i00 = y0 * SIZE + x0
+                          val a = bilerp(ab[0], i00, tx, ty)
+                          val b = bilerp(ab[1], i00, tx, ty)
+                          outPx[y * w + x] = labToArgb(
+                              lOf(px[y * w + x]), a.coerceIn(-110f, 110f), b.coerceIn(-110f, 110f)
+                          )
+                      }
+                  }
+                  val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+                  result.setPixels(outPx, 0, w, 0, 0, w, h)
+                  return result
+              }
+
+              private fun bilerp(c: FloatArray, i: Int, tx: Float, ty: Float): Float {
+                  val top = c[i] * (1 - tx) + c[i + 1] * tx
+                  val bot = c[i + SIZE] * (1 - tx) + c[i + SIZE + 1] * tx
+                  return top * (1 - ty) + bot * ty
+              }
+
+              // ---------- Rong er hishab (sRGB <-> Lab) ----------
+
+              private val toLinear = FloatArray(256) { i ->
+                  val c = i / 255f
+                  if (c <= 0.04045f) c / 12.92f else Math.pow(((c + 0.055f) / 1.055f).toDouble(), 2.4).toFloat()
+              }
+              private val gammaLut = FloatArray(4097) { i ->
+                  val v = i / 4096f
+                  if (v <= 0.0031308f) v * 12.92f else (1.055 * Math.pow(v.toDouble(), 1 / 2.4) - 0.055).toFloat()
+              }
+
+              private fun linearToSrgb(v: Float): Float = gammaLut[(v.coerceIn(0f, 1f) * 4096f).toInt()]
+
+              private fun lOf(argb: Int): Float {
+                  val r = toLinear[(argb shr 16) and 255]
+                  val g = toLinear[(argb shr 8) and 255]
+                  val b = toLinear[argb and 255]
+                  val y = 0.2126f * r + 0.7152f * g + 0.0722f * b
+                  val fy = if (y > 0.008856f) Math.cbrt(y.toDouble()).toFloat() else 7.787f * y + 16f / 116f
+                  return 116f * fy - 16f
+              }
+
+              private fun finv(t: Float): Float =
+                  if (t > 0.2069f) t * t * t else (t - 16f / 116f) / 7.787f
+
+              private fun grayFromL(l: Float): Float = linearToSrgb(finv((l + 16f) / 116f))
+
+              private fun labToArgb(l: Float, a: Float, b: Float): Int {
+                  val fy = (l + 16f) / 116f
+                  val fx = fy + a / 500f
+                  val fz = fy - b / 200f
+                  val x = 0.95047f * finv(fx)
+                  val y = finv(fy)
+                  val z = 1.08883f * finv(fz)
+                  val r = linearToSrgb(3.2406f * x - 1.5372f * y - 0.4986f * z)
+                  val g = linearToSrgb(-0.9689f * x + 1.8758f * y + 0.0415f * z)
+                  val bl = linearToSrgb(0.0557f * x - 0.2040f * y + 1.0570f * z)
+                  return (0xFF shl 24) or
+                      ((r * 255f + 0.5f).toInt() shl 16) or
+                      ((g * 255f + 0.5f).toInt() shl 8) or
+                      (bl * 255f + 0.5f).toInt()
+              }
+
+              // ---------- Gallery te save ----------
+
+              private fun saveToGallery(bmp: Bitmap) {
+                  val values = ContentValues().apply {
+                      put(MediaStore.Images.Media.DISPLAY_NAME, "colorcam_${System.currentTimeMillis()}.jpg")
+                      put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                      put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/ColorCam")
+                  }
+                  val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return
+                  contentResolver.openOutputStream(uri)?.use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+              }
+
+              override fun onDestroy() {
+                  session?.close()
+                  super.onDestroy()
+              }
+          }
+          EOF_FILE
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build APK
+        run: gradle assembleDebug --no-daemon
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ github.run_number }}
+          name: ColorCam v${{ github.run_number }}
+          files: app/build/outputs/apk/debug/app-debug.apk
